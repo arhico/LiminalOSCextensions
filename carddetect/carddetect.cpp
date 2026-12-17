@@ -1,17 +1,20 @@
 /*
  * Card detector: the card detector board's detector (ESP32_CAM_CARD_DETECTOR, its lib/) run on this computer, on
- * pictures from any camera that serves JPEG snapshots (the board's /api/capture too), with a trained deck folder (the
- * trainer's work/<id>: profile.json, model.cdm). Each frame's cards go to <Send to>/result as the board's /api/result
+ * pictures from any camera that serves JPEG snapshots (the board's /api/capture too), with a trained deck picked from
+ * a decks folder (the board repo's work/: a folder per deck, profile.json and model.cdm in it; the folder itself may
+ * be one deck). Each frame's cards go to <Send to>/result as the board's /api/result
  * JSON (the ESP32 card table takes them from /ext/esp32cardtable/result), the picture to <Send to>/picture on the
  * first frame and when /ext/carddetect/picture asks. The camera's tilt and the card size are kept in the settings
  * ("kept"), as the board keeps them in flash.
  */
 #include <LiminalOscExtension.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <future>
 #include <iterator>
@@ -26,10 +29,12 @@
 namespace
 {
 const float sizeChange = 0.03f;     // the card size is stored again when it changed this much
+const double rescanEvery = 5;       // seconds between looks for decks trained since
+const char noDeck[] = "None";
 
 struct Config
 {
-    std::string picture , deck , sendTo;
+    std::string picture , decksFolder , deck , sendTo;
     int decks = 1;
     float fov = 66;
     double pause = 0;
@@ -55,6 +60,8 @@ struct CardDetect
     double nextAt = 0;
     bool wantPicture = true;
     std::vector<uint8_t> lastPicture;
+    std::vector<std::string> deckNames;     // as last given to the Deck setting
+    double rescanAt = 0;
     detect::Kept stored;            // the kept values as last stored in the settings
     bool failing = false;           // a failure is logged once until a frame is read again
 };
@@ -85,6 +92,7 @@ Config parse( const cJSON* json )
 {
     Config config;
     config.picture = text( json , "picture" );
+    config.decksFolder = text( json , "decksFolder" );
     config.deck = text( json , "deck" );
     config.sendTo = text( json , "sendTo" );
     while ( !config.sendTo.empty() && config.sendTo.back() == '/' )
@@ -103,12 +111,82 @@ std::vector<uint8_t> slurp( const std::string& path )
     return { std::istreambuf_iterator<char>( file ) , std::istreambuf_iterator<char>() };
 }
 
+namespace fs = std::filesystem;
+
+bool isDeck( const fs::path& folder )
+{
+    std::error_code e;
+    return fs::is_regular_file( folder / "profile.json" , e ) && fs::is_regular_file( folder / "model.cdm" , e );
+}
+
+// the decks in a folder, by their folder's name, sorted; the folder itself when it is one
+std::vector<std::string> decksIn( const std::string& folder )
+{
+    std::vector<std::string> names;
+    if ( folder.empty() )
+    {
+        return names;
+    }
+    const fs::path path = fs::u8path( folder );
+    std::error_code e;
+    for ( fs::directory_iterator it( path , e ) , end; !e && it != end; it.increment( e ) )
+    {
+        if ( it->is_directory( e ) && isDeck( it->path() ) )
+        {
+            names.push_back( it->path().filename().u8string() );
+        }
+    }
+    std::sort( names.begin() , names.end() );
+    if ( names.empty() && isDeck( path ) )
+    {
+        names.push_back( path.filename().u8string() );
+    }
+    return names;
+}
+
+// the chosen deck's folder; a full path as the Deck (older settings) is taken as it is
+std::string deckFolder( const Config& config )
+{
+    if ( config.deck.empty() || config.deck == noDeck )
+    {
+        return {};
+    }
+    const fs::path deck = fs::u8path( config.deck );
+    if ( deck.has_parent_path() )
+    {
+        return config.deck;
+    }
+    const fs::path folder = fs::u8path( config.decksFolder );
+    return ( isDeck( folder ) && folder.filename() == deck ? folder : folder / deck ).u8string();
+}
+
+// the Deck setting's choices from the decks folder, when they changed
+void listDecks( CardDetect& c , const Config& config )
+{
+    std::vector<std::string> names = decksIn( config.decksFolder );
+    names.insert( names.begin() , noDeck );
+    if ( names == c.deckNames )
+    {
+        return;
+    }
+    c.deckNames = names;
+    cJSON* list = cJSON_CreateArray();
+    for ( const std::string& n : names )
+    {
+        cJSON_AddItemToArray( list , cJSON_CreateString( n.c_str() ) );
+    }
+    char* json = cJSON_PrintUnformatted( list );
+    c.host->setChoices( c.host->context , "deck" , json );
+    cJSON_free( json );
+    cJSON_Delete( list );
+}
+
 // the trained deck in a folder; null (and logged) when it is none
 std::shared_ptr<LoadedDeck> loadDeck( CardDetect& c , const std::string& folder )
 {
     if ( folder.empty() )
     {
-        log( c , loscLogWarning , "No deck folder" );
+        log( c , loscLogInfo , "No deck: the picture alone" );
         return nullptr;
     }
     std::vector<uint8_t> profile = slurp( folder + "/profile.json" );
@@ -301,7 +379,23 @@ void* create( const LoscHost* host , const char* settingsJson )
     cJSON_Delete( json );
     c->detector.default_fov = c->config.fov;
     c->detector.restore( c->stored );
-    c->deck = loadDeck( *c , c->config.deck );
+    const fs::path older = fs::u8path( c->config.deck );
+    if ( older.has_parent_path() && c->config.decksFolder.empty() )
+    {
+        // an older setting, the deck's own folder: its parent as the decks folder, the deck by name
+        c->config.decksFolder = older.parent_path().u8string();
+        c->config.deck = older.filename().u8string();
+        cJSON* changed = cJSON_CreateObject();
+        cJSON_AddStringToObject( changed , "decksFolder" , c->config.decksFolder.c_str() );
+        cJSON_AddStringToObject( changed , "deck" , c->config.deck.c_str() );
+        char* text = cJSON_PrintUnformatted( changed );
+        host->storeSettings( host->context , text );
+        cJSON_free( text );
+        cJSON_Delete( changed );
+    }
+    listDecks( *c , c->config );
+    c->rescanAt = now() + rescanEvery;
+    c->deck = loadDeck( *c , deckFolder( c->config ) );
     return c;
 }
 
@@ -328,10 +422,14 @@ void settingsChanged( void* self , const char* settingsJson )
         c.failing = false;
         c.nextAt = 0;
     }
-    if ( config.deck != was.deck )
+    if ( config.decksFolder != was.decksFolder )
+    {
+        listDecks( c , config );
+    }
+    if ( deckFolder( config ) != deckFolder( was ) )
     {
         c.generation++;
-        c.deck = loadDeck( c , config.deck );
+        c.deck = loadDeck( c , deckFolder( config ) );
         c.nextAt = 0;
     }
 }
@@ -359,6 +457,11 @@ void tick( void* self )
 {
     CardDetect& c = *static_cast<CardDetect*>( self );
     std::unique_lock<std::mutex> guard( c.lock );
+    if ( now() >= c.rescanAt )
+    {
+        listDecks( c , c.config );
+        c.rescanAt = now() + rescanEvery;
+    }
     if ( c.busy || ( !c.deck && !c.wantPicture ) || c.config.picture.empty() || now() < c.nextAt )
     {
         return;
@@ -373,7 +476,8 @@ void tick( void* self )
 const char schema[] =
     "["
     "{ \"id\": \"picture\", \"name\": \"Camera picture\", \"type\": \"text\", \"default\": \"http://cards.local/api/capture?size=uxga\" },"
-    "{ \"id\": \"deck\", \"name\": \"Deck folder\", \"type\": \"folder\", \"default\": \"\" },"
+    "{ \"id\": \"decksFolder\", \"name\": \"Decks folder\", \"type\": \"folder\", \"default\": \"\" },"
+    "{ \"id\": \"deck\", \"name\": \"Deck\", \"type\": \"choice\", \"choices\": [\"None\"], \"default\": \"None\", \"open\": true },"
     "{ \"id\": \"decks\", \"name\": \"Decks in play\", \"type\": \"number\", \"min\": 1, \"max\": 8, \"default\": 1 },"
     "{ \"id\": \"fov\", \"name\": \"Lens angle\", \"type\": \"number\", \"min\": 10, \"max\": 170, \"default\": 66 },"
     "{ \"id\": \"pause\", \"name\": \"Pause between frames\", \"type\": \"number\", \"min\": 0, \"max\": 60, \"default\": 0 },"
