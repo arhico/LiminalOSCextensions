@@ -1,8 +1,8 @@
 /*
  * Card detector: the card detector board's detector (ESP32_CAM_CARD_DETECTOR, its lib/) run on this computer, on
  * pictures from any camera that serves JPEG snapshots (the board's /api/capture too), with a trained deck picked from
- * a decks folder (the board repo's work/: a folder per deck, profile.json and model.cdm in it; the folder itself may
- * be one deck). Each frame's cards go to <Send to>/result as the board's /api/result
+ * a decks folder (the board repo's work/: a folder per deck, profile.json and model.cdm in it; one deck's folder
+ * gives the decks beside it; none set: the work/ of the board's repo built with this). Each frame's cards go to <Send to>/result as the board's /api/result
  * JSON (the ESP32 card table takes them from /ext/esp32cardtable/result), the picture to <Send to>/picture on the
  * first frame and when /ext/carddetect/picture asks. The camera's tilt and the card size are kept in the settings
  * ("kept"), as the board keeps them in flash.
@@ -62,6 +62,7 @@ struct CardDetect
     std::vector<uint8_t> lastPicture;
     std::vector<std::string> deckNames;     // as last given to the Deck setting
     double rescanAt = 0;
+    std::filesystem::file_time_type deckStamp;     // the chosen deck's files when last loaded: trained again since
     detect::Kept stored;            // the kept values as last stored in the settings
     bool failing = false;           // a failure is logged once until a frame is read again
 };
@@ -119,17 +120,29 @@ bool isDeck( const fs::path& folder )
     return fs::is_regular_file( folder / "profile.json" , e ) && fs::is_regular_file( folder / "model.cdm" , e );
 }
 
-// the decks in a folder, by their folder's name, sorted; the folder itself when it is one
+// where the decks are: the folder; its parent when it is one deck (the decks trained beside it); none set: the
+// trainer's work folder of the board's repo this was built from
+fs::path decksRoot( const std::string& folder )
+{
+    if ( folder.empty() )
+    {
+#ifdef CARDDETECT_WORK
+        return fs::u8path( CARDDETECT_WORK );
+#else
+        return {};
+#endif
+    }
+    const fs::path path = fs::u8path( folder );
+    return isDeck( path ) && path.has_parent_path() ? path.parent_path() : path;
+}
+
+// the decks in a folder, by their folder's name, sorted
 std::vector<std::string> decksIn( const std::string& folder )
 {
     std::vector<std::string> names;
-    if ( folder.empty() )
-    {
-        return names;
-    }
-    const fs::path path = fs::u8path( folder );
+    const fs::path root = decksRoot( folder );
     std::error_code e;
-    for ( fs::directory_iterator it( path , e ) , end; !e && it != end; it.increment( e ) )
+    for ( fs::directory_iterator it( root , e ) , end; !root.empty() && !e && it != end; it.increment( e ) )
     {
         if ( it->is_directory( e ) && isDeck( it->path() ) )
         {
@@ -137,10 +150,6 @@ std::vector<std::string> decksIn( const std::string& folder )
         }
     }
     std::sort( names.begin() , names.end() );
-    if ( names.empty() && isDeck( path ) )
-    {
-        names.push_back( path.filename().u8string() );
-    }
     return names;
 }
 
@@ -156,8 +165,7 @@ std::string deckFolder( const Config& config )
     {
         return config.deck;
     }
-    const fs::path folder = fs::u8path( config.decksFolder );
-    return ( isDeck( folder ) && folder.filename() == deck ? folder : folder / deck ).u8string();
+    return ( decksRoot( config.decksFolder ) / deck ).u8string();
 }
 
 // the Deck setting's choices from the decks folder, when they changed
@@ -179,6 +187,19 @@ void listDecks( CardDetect& c , const Config& config )
     c.host->setChoices( c.host->context , "deck" , json );
     cJSON_free( json );
     cJSON_Delete( list );
+}
+
+// when a deck's files were last written; none: the earliest
+fs::file_time_type stampOf( const std::string& folder )
+{
+    std::error_code e;
+    fs::file_time_type stamp = fs::file_time_type::min();     // not {}: the clock's epoch may be in the future
+    for ( const char* name : { "profile.json" , "model.cdm" } )
+    {
+        const fs::file_time_type t = fs::last_write_time( fs::u8path( folder ) / name , e );
+        stamp = e ? stamp : std::max( stamp , t );
+    }
+    return stamp;
 }
 
 // the trained deck in a folder; null (and logged) when it is none
@@ -395,6 +416,7 @@ void* create( const LoscHost* host , const char* settingsJson )
     }
     listDecks( *c , c->config );
     c->rescanAt = now() + rescanEvery;
+    c->deckStamp = stampOf( deckFolder( c->config ) );
     c->deck = loadDeck( *c , deckFolder( c->config ) );
     return c;
 }
@@ -429,6 +451,7 @@ void settingsChanged( void* self , const char* settingsJson )
     if ( deckFolder( config ) != deckFolder( was ) )
     {
         c.generation++;
+        c.deckStamp = stampOf( deckFolder( config ) );
         c.deck = loadDeck( c , deckFolder( config ) );
         c.nextAt = 0;
     }
@@ -461,6 +484,18 @@ void tick( void* self )
     {
         listDecks( c , c.config );
         c.rescanAt = now() + rescanEvery;
+        // the chosen deck trained again: taken once it reads (a deck half written is tried again when written)
+        const std::string folder = deckFolder( c.config );
+        if ( !folder.empty() && stampOf( folder ) != c.deckStamp )
+        {
+            c.deckStamp = stampOf( folder );
+            if ( std::shared_ptr<LoadedDeck> fresh = loadDeck( c , folder ) )
+            {
+                c.deck = fresh;
+                c.generation++;
+                c.nextAt = 0;
+            }
+        }
     }
     if ( c.busy || ( !c.deck && !c.wantPicture ) || c.config.picture.empty() || now() < c.nextAt )
     {

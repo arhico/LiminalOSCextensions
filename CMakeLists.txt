@@ -13,6 +13,8 @@ set(detector_sources
     "${board}/cards/colour.cpp" "${board}/net/net.cpp" "${board}/patch/patch.cpp" "${board}/jpeg/tjpgd.c")
 losc_add_extension(carddetect)
 target_sources(carddetect PRIVATE ${detector_sources} "${cjson}/cJSON.c")
+# no decks folder set: the trainer's (it saves a trained deck as work/<deck>)
+target_compile_definitions(carddetect PRIVATE CARDDETECT_WORK="${CMAKE_CURRENT_SOURCE_DIR}/carddetect/External/CardDetector/work")
 target_include_directories(carddetect PRIVATE "${board}/detect" "${board}/cards" "${board}/net" "${board}/patch" "${board}/jpeg" "${cjson}")
 set_target_properties(carddetect PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 find_package(Threads REQUIRED)
