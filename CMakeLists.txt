@@ -3,7 +3,7 @@
 
 losc_add_extension(example)
 losc_add_script(example)
-losc_add_script(cardtable)
+losc_add_script(esp32cardtable)
 
 # the card detector: the board's detector (its lib/, a submodule) and cJSON
 set(board "${CMAKE_CURRENT_SOURCE_DIR}/carddetect/External/CardDetector/lib")

@@ -2,9 +2,9 @@
  * Card detector: the card detector board's detector (ESP32_CAM_CARD_DETECTOR, its lib/) run on this computer, on
  * pictures from any camera that serves JPEG snapshots (the board's /api/capture too), with a trained deck folder (the
  * trainer's work/<id>: profile.json, model.cdm). Each frame's cards go to <Send to>/result as the board's /api/result
- * JSON (the card table takes them from /ext/cardtable/result), the picture to <Send to>/picture on the first frame and
- * when /ext/carddetect/picture asks. The camera's tilt and the card size are kept in the settings ("kept"), as the
- * board keeps them in flash.
+ * JSON (the ESP32 card table takes them from /ext/esp32cardtable/result), the picture to <Send to>/picture on the
+ * first frame and when /ext/carddetect/picture asks. The camera's tilt and the card size are kept in the settings
+ * ("kept"), as the board keeps them in flash.
  */
 #include <LiminalOscExtension.h>
 
@@ -370,7 +370,7 @@ const char schema[] =
     "{ \"id\": \"decks\", \"name\": \"Decks in play\", \"type\": \"number\", \"min\": 1, \"max\": 8, \"default\": 1 },"
     "{ \"id\": \"fov\", \"name\": \"Lens angle\", \"type\": \"number\", \"min\": 10, \"max\": 170, \"default\": 66 },"
     "{ \"id\": \"pause\", \"name\": \"Pause between frames\", \"type\": \"number\", \"min\": 0, \"max\": 60, \"default\": 0 },"
-    "{ \"id\": \"sendTo\", \"name\": \"Send to\", \"type\": \"text\", \"default\": \"/ext/cardtable\" }"
+    "{ \"id\": \"sendTo\", \"name\": \"Send to\", \"type\": \"text\", \"default\": \"/ext/esp32cardtable\" }"
     "]";
 
 const LoscExtension extension = {

@@ -1,13 +1,14 @@
--- Card table: the cards on a table, read by the card detector board (ESP32_CAM_CARD_DETECTOR), as OSC. Polls the
--- board's /api/result (or takes the card detector extension's results, sent to /ext/cardtable/result), follows each card by its place, waits until the layout settles (a hand over the table changes
--- nothing), groups the cards into zones (drawn over the board's picture) and piles, and sends the layout on each
--- change: /cards/zone/drums/row "AH 3S . QD" and the rest (docs/PLAN.md, "Card table extension").
--- /ext/cardtable/reset forgets the table, /ext/cardtable/resend sends the layout again, /ext/cardtable/picture
--- takes a new picture for the zones.
+-- ESP32 card table: the cards on a table, read by the ESP32 card detector board (ESP32_CAM_CARD_DETECTOR), as OSC.
+-- Polls the board's /api/result (or takes the card detector extension's results, sent to /ext/esp32cardtable/result),
+-- follows each card by its place, waits until the layout settles (a hand over the table changes nothing), groups the
+-- cards into zones (drawn over the board's picture) and piles, and sends the layout on each change:
+-- /cards/zone/drums/row "AH 3S . QD" and the rest (docs/PLAN.md, "ESP32 card table extension").
+-- /ext/esp32cardtable/reset forgets the table, /ext/esp32cardtable/resend sends the layout again,
+-- /ext/esp32cardtable/picture takes a new picture for the zones.
 
 local ext = {
-    id = "cardtable",
-    name = "Card table",
+    id = "esp32cardtable",
+    name = "ESP32 card table",
     tickMs = 200,
     settings = {
         { id = "source", name = "Cards from", type = "choice", choices = { "Board" , "Card detector" }, default = "Board" },
