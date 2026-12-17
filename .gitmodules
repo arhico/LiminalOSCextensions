@@ -1,0 +1,8 @@
+[submodule "carddetect/External/CardDetector"]
+	path = carddetect/External/CardDetector
+	url = https://github.com/arhico/ESP32_CAM_CARD_DETECTOR.git
+	shallow = true
+[submodule "carddetect/External/cJSON"]
+	path = carddetect/External/cJSON
+	url = https://github.com/DaveGamble/cJSON.git
+	shallow = true
