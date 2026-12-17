@@ -9,7 +9,7 @@ git clone --recursive https://github.com/arhico/LiminalOSC.git      # or: git su
 
 | Extension | Kind | Does |
 |---|---|---|
-| [esp32cardtable](esp32cardtable/esp32cardtable.lua) | Lua script | ESP32 card table: the cards read by the [ESP32 card detector board](https://github.com/arhico/ESP32_CAM_CARD_DETECTOR) as OSC: zones, rows, piles, placed and removed cards |
+| [esp32cardtable](esp32cardtable/esp32cardtable.lua) | Lua script | ESP32 card table: the cards read by the [ESP32 card detector board](https://github.com/arhico/ESP32_CAM_CARD_DETECTOR) as OSC: zones, rows, piles, placed and removed cards; a row as a LiminalSequencer track's steps |
 | [carddetect](carddetect/carddetect.cpp) | native (C++) | reads the cards on this computer, from any camera's JPEG snapshots |
 | [example](example/example.c), [scriptexample](example/scriptexample.lua) | C, Lua | templates for new extensions |
 

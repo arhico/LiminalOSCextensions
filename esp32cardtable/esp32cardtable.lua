@@ -3,6 +3,8 @@
 -- follows each card by its place, waits until the layout settles (a hand over the table changes nothing), groups the
 -- cards into zones (drawn over the board's picture) and piles, and sends the layout on each change:
 -- /cards/zone/drums/row "AH 3S . QD" and the rest (docs/PLAN.md, "ESP32 card table extension").
+-- Steps from: a zone's row (or the whole table's) as a LiminalSequencer track's steps, through its OSC server: a card
+-- plays its rank (A: the base note, 2: a semitone up, ... K: 12), a sideways card or a gap rests.
 -- /ext/esp32cardtable/reset forgets the table, /ext/esp32cardtable/resend sends the layout again,
 -- /ext/esp32cardtable/picture takes a new picture for the zones.
 
@@ -17,6 +19,8 @@ local ext = {
         { id = "decks", name = "Decks in play", type = "number", min = 1, max = 8, default = 1 },
         { id = "pause", name = "Pause between frames", type = "number", min = 0, max = 60, default = 0 },
         { id = "zones", name = "Zones", type = "regions" },
+        { id = "steps", name = "Steps from", type = "choice", choices = { "Off" , "Whole table" }, default = "Off", open = true },
+        { id = "track", name = "Steps track", type = "text", default = "" },
     },
 }
 
@@ -40,6 +44,7 @@ local lastStatus
 local busy , nextAt , generation = false , 0 , 0     -- a frame asked for; the next one's time; the board's settings
 local lastResultAt = 0        -- the card detector's last result
 local picturing = false       -- a picture asked of the board
+local stepsSent               -- the steps told last (the command's JSON)
 
 -- Half the extent of a card along the unit direction ( dx , dy )
 local function reach( w , h , angle , dx , dy )
@@ -67,6 +72,19 @@ local function zoneOf( x , y )
         end
     end
     return ""
+end
+
+-- A card lying sideways: wider than tall on the table
+local function sideways( c )
+    return reach( c.w , c.h , c.angle , 1 , 0 ) > reach( c.w , c.h , c.angle , 0 , 1 )
+end
+
+-- A card's rank, A..K as 1..13; nil for a joker or a class unknown
+local function rankOf( cls )
+    local r = cls:match( "^(%w+)[HSDC]$" )
+    local named = { A = 1 , J = 11 , Q = 12 , K = 13 }
+    local n = named[ r ] or tonumber( r )
+    return n and n >= 1 and n <= 13 and n or nil
 end
 
 -- The most read class; of equals, the latest
@@ -231,11 +249,11 @@ local function layout()
         out.piles[ p ] = table.concat( names , " " )
     end
 
-    -- a zone's row: left to right, a gap of a card's width or more as "."
-    for _ , name in ipairs( zoneNames ) do
+    -- a row: the cards of a zone (nil: all) left to right, a gap of a card's width or more as false
+    local function rowOf( zone )
         local row = {}
         for _ , c in ipairs( out.cards ) do
-            if c.zone == name then
+            if zone == nil or c.zone == zone then
                 row[ #row + 1 ] = c
             end
         end
@@ -246,13 +264,39 @@ local function layout()
                 local a = row[ i - 1 ]
                 local gap = c.x - a.x - reach( a.w , a.h , a.angle , 1 , 0 ) - reach( c.w , c.h , c.angle , 1 , 0 )
                 for _ = 1 , math.floor( gap / width ) do
-                    parts[ #parts + 1 ] = "."
+                    parts[ #parts + 1 ] = false
                 end
             end
-            parts[ #parts + 1 ] = c.cls
+            parts[ #parts + 1 ] = c
         end
-        out.rows[ name ] = table.concat( parts , " " )
-        out.counts[ name ] = #row
+        return parts , #row
+    end
+    for _ , name in ipairs( zoneNames ) do
+        local parts , count = rowOf( name )
+        local names = {}
+        for i , c in ipairs( parts ) do
+            names[ i ] = c and c.cls or "."
+        end
+        out.rows[ name ] = table.concat( names , " " )
+        out.counts[ name ] = count
+    end
+
+    -- the steps: a card on (its rank the pitch), a sideways card or a gap off
+    if config.steps == "Whole table" or zones[ config.steps ] then
+        local parts = rowOf( zones[ config.steps ] and config.steps or nil )
+        local pattern , pitches = {} , {}
+        for i = 1 , math.min( #parts , 64 ) do
+            local c = parts[ i ]
+            local rank = c and not sideways( c ) and rankOf( c.cls )
+            pattern[ i ] = rank and "x" or "."
+            if rank then
+                pitches[ tostring( i ) ] = rank - 1
+            end
+        end
+        if #pattern > 0 then
+            out.steps = losc.json.encode( { track = config.track or "" ,
+                                            steps = { on = true , pattern = table.concat( pattern ) , pitches = pitches } } )
+        end
     end
 
     local key = {}
@@ -262,6 +306,7 @@ local function layout()
     for _ , name in ipairs( zoneNames ) do
         key[ #key + 1 ] = name .. ":" .. out.rows[ name ]
     end
+    key[ #key + 1 ] = out.steps or ""
     out.key = table.concat( key , ";" )
     return out
 end
@@ -320,6 +365,10 @@ local function commit( next )
         state[ #state + 1 ] = { "/cards/pile/" .. p .. "/cards" , next.piles[ p ] or "" }
     end
     state[ #state + 1 ] = { "/cards/committed" , #next.cards }
+    if next.steps and next.steps ~= stepsSent then
+        out[ #out + 1 ] = { "/lseq/cmd/set_notes" , next.steps }
+        stepsSent = next.steps
+    end
 
     for _ , m in ipairs( state ) do
         out[ #out + 1 ] = m
@@ -345,7 +394,7 @@ local function frame( cards )
 end
 
 local function reset()
-    tracks , lastKey , committed , committedMessages = {} , nil , nil , {}
+    tracks , lastKey , committed , committedMessages , stepsSent = {} , nil , nil , {} , nil
 end
 
 local function url( path )
@@ -444,6 +493,11 @@ local function apply( settings )
         end
     end
     table.sort( zoneNames )
+    local sources = { "Off" , "Whole table" }
+    for _ , name in ipairs( zoneNames ) do
+        sources[ #sources + 1 ] = name
+    end
+    losc.setChoices( "steps" , sources )
     lastKey = nil     -- what the next frames show is told again, in the new zones
 end
 
@@ -509,6 +563,9 @@ function ext.receive( address , args )
         losc.log( "Table forgotten" )
     elseif address == "/resend" then
         send( committedMessages )
+        if committed and committed.steps then
+            send( { { "/lseq/cmd/set_notes" , committed.steps } } )
+        end
         if lastStatus then
             send( { { "/cards/status" , lastStatus } } )
         end
