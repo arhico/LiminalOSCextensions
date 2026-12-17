@@ -209,8 +209,8 @@ void answered( void* user , int32_t status , const void* body , int32_t size )
     }
     const Config config = c.config;
     std::shared_ptr<LoadedDeck> deck = c.deck;
-    const bool forget = c.forget;
-    c.forget = false;
+    const bool forget = c.forget && deck;     // kept for the first frame read
+    c.forget = c.forget && !deck;
     guard.unlock();
 
     detect::Gray gray;
@@ -219,6 +219,10 @@ void answered( void* user , int32_t status , const void* body , int32_t size )
     if ( status != 200 )
     {
         problem = status == 0 ? "No picture from " + config.picture : "Camera says " + std::to_string( status );
+    }
+    else if ( !deck )
+    {
+        // no deck: the picture alone, for drawing zones
     }
     else if ( !detect::decode( static_cast<const uint8_t*>( body ) , (size_t) size , gray ) )
     {
@@ -266,12 +270,15 @@ void answered( void* user , int32_t status , const void* body , int32_t size )
     c.nextAt = now() + config.pause;
     guard.unlock();
 
-    LoscArg arg = {};
-    arg.type = 's';
-    arg.s = result.c_str();
-    const std::string address = config.sendTo + "/result";
-    const LoscMessage message = { address.c_str() , &arg , 1 };
-    c.host->emit( c.host->context , &message );
+    if ( deck )
+    {
+        LoscArg arg = {};
+        arg.type = 's';
+        arg.s = result.c_str();
+        const std::string address = config.sendTo + "/result";
+        const LoscMessage message = { address.c_str() , &arg , 1 };
+        c.host->emit( c.host->context , &message );
+    }
     if ( picture )
     {
         emitPicture( c , config.sendTo + "/picture" , c.lastPicture );
@@ -337,7 +344,7 @@ void receive( void* self , const LoscMessage* message )
         return;
     }
     std::unique_lock<std::mutex> guard( c.lock );
-    if ( c.lastPicture.empty() )
+    if ( c.lastPicture.empty() || !c.deck )     // without a deck no frames are read: a new picture is fetched
     {
         c.wantPicture = true;
         return;
@@ -352,7 +359,7 @@ void tick( void* self )
 {
     CardDetect& c = *static_cast<CardDetect*>( self );
     std::unique_lock<std::mutex> guard( c.lock );
-    if ( c.busy || !c.deck || c.config.picture.empty() || now() < c.nextAt )
+    if ( c.busy || ( !c.deck && !c.wantPicture ) || c.config.picture.empty() || now() < c.nextAt )
     {
         return;
     }
@@ -366,7 +373,7 @@ void tick( void* self )
 const char schema[] =
     "["
     "{ \"id\": \"picture\", \"name\": \"Camera picture\", \"type\": \"text\", \"default\": \"http://cards.local/api/capture?size=uxga\" },"
-    "{ \"id\": \"deck\", \"name\": \"Deck folder\", \"type\": \"text\", \"default\": \"\" },"
+    "{ \"id\": \"deck\", \"name\": \"Deck folder\", \"type\": \"folder\", \"default\": \"\" },"
     "{ \"id\": \"decks\", \"name\": \"Decks in play\", \"type\": \"number\", \"min\": 1, \"max\": 8, \"default\": 1 },"
     "{ \"id\": \"fov\", \"name\": \"Lens angle\", \"type\": \"number\", \"min\": 10, \"max\": 170, \"default\": 66 },"
     "{ \"id\": \"pause\", \"name\": \"Pause between frames\", \"type\": \"number\", \"min\": 0, \"max\": 60, \"default\": 0 },"

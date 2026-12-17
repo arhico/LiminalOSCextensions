@@ -24,6 +24,7 @@ Runs the detector of the [card detector board](https://github.com/arhico/ESP32_C
 - **Camera picture**: a URL that answers with a JPEG, fetched again for every frame: the board's
   `http://cards.local/api/capture?size=uxga`, a phone's IP camera app, a webcam behind a snapshot server.
 - **Deck folder**: a deck trained by the board's trainer (`work/<id>`, holding `profile.json` and `model.cdm`).
+  Without one, only the picture is fetched, for drawing zones.
 - **Lens angle**: the camera's diagonal field of view (66° for the board's OV2640); the camera may look at the table
   from the side, the tilt is worked out from cards lying alone and kept in the settings.
 - **Send to**: `/ext/esp32cardtable` (the ESP32 card table, with **Cards from** set to Card detector). Each frame

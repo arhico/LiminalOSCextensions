@@ -13,7 +13,7 @@ local ext = {
     settings = {
         { id = "source", name = "Cards from", type = "choice", choices = { "Board" , "Card detector" }, default = "Board" },
         { id = "board", name = "Board", type = "text", default = "http://cards.local" },
-        { id = "deck", name = "Deck", type = "text", default = "" },
+        { id = "deck", name = "Deck", type = "choice", choices = { "Default" }, default = "Default", open = true },
         { id = "decks", name = "Decks in play", type = "number", min = 1, max = 8, default = 1 },
         { id = "pause", name = "Pause between frames", type = "number", min = 0, max = 60, default = 0 },
         { id = "zones", name = "Zones", type = "regions" },
@@ -39,6 +39,7 @@ local committedMessages = {}
 local lastStatus
 local busy , nextAt , generation = false , 0 , 0     -- a frame asked for; the next one's time; the board's settings
 local lastResultAt = 0        -- the card detector's last result
+local picturing = false       -- a picture asked of the board
 
 -- Half the extent of a card along the unit direction ( dx , dy )
 local function reach( w , h , angle , dx , dy )
@@ -360,11 +361,37 @@ local function askPicture()
         losc.emit( "/ext/carddetect/picture" )
         return
     end
+    if picturing then
+        return
+    end
+    picturing = true
     local asked = generation
     losc.fetch( url( "/api/capture?size=vga" ) , 10000 , function( code , body )
+        picturing = false
         if asked == generation and code == 200 then
             losc.showPicture( "zones" , body )
         end
+    end )
+end
+
+-- The board's decks as the Deck setting's choices ("Default": the deck sent to it last)
+local function listDecks()
+    if fromDetector() then
+        return
+    end
+    local asked = generation
+    losc.fetch( url( "/api/decks" ) , 10000 , function( code , body )
+        local answer = code == 200 and losc.json.decode( body )
+        if asked ~= generation or type( answer ) ~= "table" or type( answer.decks ) ~= "table" then
+            return
+        end
+        local choices = { "Default" }
+        for _ , d in ipairs( answer.decks ) do
+            if type( d ) == "table" and type( d.id ) == "string" then
+                choices[ #choices + 1 ] = d.id
+            end
+        end
+        losc.setChoices( "deck" , choices )
     end )
 end
 
@@ -401,6 +428,7 @@ local function answered( asked , code , body )
     end
     if lastStatus == "no board" or lastStatus == nil then
         losc.log( "Board found" )
+        listDecks()
     end
     nextAt = losc.now() + config.pause
 end
@@ -423,6 +451,7 @@ function ext.start( settings )
     apply( settings )
     lastResultAt = losc.now()
     askPicture()
+    listDecks()
 end
 
 function ext.settingsChanged( settings )
@@ -433,7 +462,9 @@ function ext.settingsChanged( settings )
         reset()
         nextAt , lastResultAt = 0 , losc.now()
         if config.source ~= source or config.board ~= board then
+            picturing = false
             askPicture()
+            listDecks()
         end
     end
 end
@@ -453,7 +484,7 @@ function ext.tick()
     busy = true
     local asked = generation
     local path = "/api/result?decks=" .. math.floor( tonumber( config.decks ) or 1 )
-    if config.deck ~= nil and config.deck ~= "" then
+    if type( config.deck ) == "string" and config.deck ~= "" and config.deck ~= "Default" then
         path = path .. "&deck=" .. config.deck
     end
     losc.fetch( url( path ) , 15000 , function( code , body ) answered( asked , code , body ) end )
